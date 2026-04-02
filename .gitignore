@@ -1,0 +1,16 @@
+# Build artifacts
+build/
+
+# macOS
+.DS_Store
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Optional local binaries
+safe-rm
+
+# Temp files
+*.tmp
+*.log
