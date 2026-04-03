@@ -9,6 +9,7 @@
 #include <string>
 
 std::string generateUUID() {
+    // Simple, dependency‑free unique ID: two random 64‑bit blocks.
     std::random_device rd;
     std::mt19937_64 gen(rd());
     std::uniform_int_distribution<uint64_t> dis(0, 0xFFFFFFFFFFFFFFFFULL);
@@ -23,6 +24,7 @@ std::string generateUUID() {
 }
 
 std::filesystem::path getTrashRoot() {
+    // Keep trash local to the user: ~/.safe-trash
     const char* home = std::getenv("HOME");
     if (!home) {
         throw std::runtime_error("HOME environment variable not set");
@@ -31,6 +33,7 @@ std::filesystem::path getTrashRoot() {
 }
 
 void writeMeta(const std::filesystem::path& dir, const TrashItem& item) {
+    // Plain‑text metadata: easy to read, easy to debug, no extra libs.
     std::ofstream out(dir / "meta.txt");
 
     out << "id: " << item.id << "\n"
@@ -49,6 +52,7 @@ void writeMeta(const std::filesystem::path& dir, const TrashItem& item) {
 }
 
 TrashItem readMeta(const std::filesystem::path& dir) {
+    // Parse meta.txt back into a TrashItem.
     TrashItem item;
     std::ifstream in(dir / "meta.txt");
     
@@ -61,7 +65,7 @@ TrashItem readMeta(const std::filesystem::path& dir) {
         size_t colon_pos = line.find(':');
         if (colon_pos != std::string::npos) {
             std::string key = line.substr(0, colon_pos);
-            std::string value = line.substr(colon_pos + 2); // +2 to skip ": "
+            std::string value = line.substr(colon_pos + 2); // skip ": "
             
             if (key == "id") {
                 item.id = value;
@@ -89,6 +93,7 @@ TrashItem readMeta(const std::filesystem::path& dir) {
 }
 
 std::string getCurrentISOTime() {
+    // Consistent, UTC timestamp for metadata.
     auto now = std::chrono::system_clock::now();
     auto time_t = std::chrono::system_clock::to_time_t(now);
     std::stringstream ss;

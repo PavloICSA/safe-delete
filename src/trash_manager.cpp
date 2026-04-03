@@ -14,16 +14,21 @@
 
 namespace fs = std::filesystem;
 
+// Helper for directory verification: count how many entries exist.
 static std::uintmax_t count_entries(const fs::path& p) {
     std::error_code ec;
     std::uintmax_t count = 0;
     for (auto it = fs::recursive_directory_iterator(p, ec);
-            it != fs::recursive_directory_iterator(); it.increment(ec)) {if (ec) break; ++count;}
-            return count;
+         it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (ec) break;
+        ++count;
+    }
+    return count;
 }
 
 std::string TrashManager::moveToTrash(const fs::path& src) {
     try {
+        // Resolve the real path and prepare a unique trash folder.
         auto canonical = fs::canonical(src);
         auto uuid = generateUUID();
         auto trashRoot = getTrashRoot();
@@ -32,46 +37,48 @@ std::string TrashManager::moveToTrash(const fs::path& src) {
 
         auto destFile = trashDir / canonical.filename();
 
+        // Copy based on file type (symlink, dir, or regular file).
         if (fs::is_symlink(canonical)) {
             fs::copy_symlink(canonical, destFile);
         } else if (fs::is_directory(canonical)) {
             fs::copy(canonical, destFile,
-                    fs::copy_options::recursive |
-                    fs::copy_options::copy_symlinks);
+                     fs::copy_options::recursive |
+                     fs::copy_options::copy_symlinks);
 
-    std::error_code ec;
-    for (auto it = fs::recursive_directory_iterator(canonical, ec);
-         it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (ec) break;
-        fs::path rel = fs::relative(it->path(), canonical, ec);
-        if (ec) continue;
-        fs::path dst = destFile / rel;
+            // Preserve timestamps for everything inside.
+            std::error_code ec;
+            for (auto it = fs::recursive_directory_iterator(canonical, ec);
+                 it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                if (ec) break;
+                fs::path rel = fs::relative(it->path(), canonical, ec);
+                if (ec) continue;
+                fs::path dst = destFile / rel;
 
-        std::error_code ec2;
-        auto t = fs::last_write_time(it->path(), ec2);
-        if (!ec2) {
-            fs::last_write_time(dst, t, ec2);
+                std::error_code ec2;
+                auto t = fs::last_write_time(it->path(), ec2);
+                if (!ec2) {
+                    fs::last_write_time(dst, t, ec2);
+                }
+            }
+
+            std::error_code ec3;
+            auto troot = fs::last_write_time(canonical, ec3);
+            if (!ec3) {
+                fs::last_write_time(destFile, troot, ec3);
+            }
+
+        } else {
+            fs::copy(canonical, destFile);
+
+            // Preserve timestamp for a single file.
+            std::error_code ec4;
+            auto t = fs::last_write_time(canonical, ec4);
+            if (!ec4) {
+                fs::last_write_time(destFile, t, ec4);
+            }
         }
-    }
 
-    std::error_code ec3;
-    auto troot = fs::last_write_time(canonical, ec3);
-    if (!ec3) {
-        fs::last_write_time(destFile, troot, ec3);
-    }
-
-    } else {
-        fs::copy(canonical, destFile);
-
-        // Preserve timestamp for file
-        std::error_code ec4;
-        auto t = fs::last_write_time(canonical, ec4);
-        if (!ec4) {
-            fs::last_write_time(destFile, t, ec4);
-        }
-    }
-
-
+        // Verify copy before deleting original.
         bool is_dir = fs::is_directory(canonical);
         if (!fs::exists(destFile)) {
             fs::remove_all(trashDir);
@@ -92,12 +99,13 @@ std::string TrashManager::moveToTrash(const fs::path& src) {
             }
         }
 
+        // Safe to delete original now.
         fs::remove_all(canonical);
 
-        auto status = fs::status(destFile);
+        // Capture ownership + permissions for metadata.
         uid_t uid = getuid();
         gid_t gid = getgid();
-        
+
         auto perms = fs::status(destFile).permissions();
         std::ostringstream perm_ss;
         perm_ss << std::oct << (static_cast<unsigned>(perms) & 0777);
@@ -124,11 +132,11 @@ std::string TrashManager::moveToTrash(const fs::path& src) {
 std::vector<TrashItem> TrashManager::listTrash() {
     std::vector<TrashItem> items;
     auto trashRoot = getTrashRoot();
-    
+
     if (!fs::exists(trashRoot)) {
         return items;
     }
-    
+
     for (const auto& entry : fs::directory_iterator(trashRoot)) {
         if (entry.is_directory()) {
             try {
@@ -145,11 +153,12 @@ std::vector<TrashItem> TrashManager::listTrash() {
             }
         }
     }
-    
+
+    // Newest first.
     std::sort(items.begin(), items.end(), [](const TrashItem& a, const TrashItem& b) {
         return a.trashed_at > b.trashed_at;
     });
-    
+
     return items;
 }
 
@@ -162,6 +171,7 @@ bool TrashManager::restoreItem(const std::string& query) {
     TrashItem foundItem;
     bool found = false;
 
+    // First try exact ID.
     for (const auto& entry : fs::directory_iterator(trashRoot)) {
         if (!entry.is_directory()) continue;
         try {
@@ -179,6 +189,7 @@ bool TrashManager::restoreItem(const std::string& query) {
         }
     }
 
+    // Otherwise search by substring.
     std::vector<TrashItem> matches;
     if (!found) {
         for (const auto& entry : fs::directory_iterator(trashRoot)) {
@@ -251,26 +262,33 @@ bool TrashManager::restoreItem(const std::string& query) {
     } catch (...) {
         if (fs::is_directory(sourcePath)) {
             fs::copy(sourcePath, targetPath,
-                        fs::copy_options::recursive |
-                        fs::copy_options::copy_symlinks);
+                     fs::copy_options::recursive |
+                     fs::copy_options::copy_symlinks);
         } else {
             fs::copy(sourcePath, targetPath,
-                        fs::copy_options::copy_symlinks);
-        } fs::remove_all(sourcePath);
+                     fs::copy_options::copy_symlinks);
+        }
+        fs::remove_all(sourcePath);
     }
+
+    // Restore permissions (best effort).
     if (!foundItem.permissions_str.empty()) {
-    try {
-        auto perms_value = static_cast<fs::perms>(std::stoul(foundItem.permissions_str, nullptr, 8));
-        fs::permissions(targetPath, perms_value);
-    } catch (...) {
+        try {
+            auto perms_value = static_cast<fs::perms>(
+                std::stoul(foundItem.permissions_str, nullptr, 8));
+            fs::permissions(targetPath, perms_value);
+        } catch (...) {
+        }
     }
+
+    // Restore owner/group only when running as root.
     if (geteuid() == 0) {
         try {
             ::chown(targetPath.c_str(), foundItem.uid, foundItem.gid);
         } catch (...) {
         }
     }
-    }
+
     fs::remove_all(trashDir);
     return true;
 }
@@ -296,7 +314,6 @@ bool TrashManager::purge(int days) {
             if (days < 0) {
                 fs::remove_all(entry.path());
             } else {
-                // Parse item.trashed_at to time_t
                 std::tm tm = {};
                 std::istringstream ss(item.trashed_at);
                 ss >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%SZ");

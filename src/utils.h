@@ -6,6 +6,7 @@
 #include <chrono>
 #include "types.h"
 
+// Small helpers shared across the project.
 std::string generateUUID();
 std::filesystem::path getTrashRoot();
 void writeMeta(const std::filesystem::path& dir, const TrashItem& item);
